@@ -1,0 +1,259 @@
+version: "3.9"
+
+name: sideproject
+
+services:
+  gateway:
+    build:
+      context: ./APiGateway
+      dockerfile: Dockerfile
+    container_name: gateway
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ASPNETCORE_URLS=http://0.0.0.0:5000
+    ports:
+      - "5000:5000"
+    depends_on:
+      auth:
+        condition: service_started
+      cms:
+        condition: service_started
+      iot:
+        condition: service_started
+    networks:
+      - backend
+
+  cms:
+    build:
+      context: ./CMS
+      dockerfile: WebApi/Dockerfile
+    container_name: cms
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ASPNETCORE_URLS=http://0.0.0.0:5002
+      - ConnectionStrings__DefaultConnection=Server=sqlserver,1433;Database=Testing;User Id=sa;Password=YourStrong!Passw0rd;TrustServerCertificate=True;Encrypt=False;MultipleActiveResultSets=True
+      - ElasticSearchConfiguration__Uri=http://elasticsearch:9200
+      - Kibana__Url=http://kibana:5601
+      - MinIOConfiguration__Endpoint=minio:9000
+      - MinIOConfiguration__AccessKey=minioadmin
+      - MinIOConfiguration__SecretKey=minioadmin
+      - MinIOConfiguration__WithSSL=false
+      - RabbitMqConfiguration__HostName=rabbitmq
+      - RabbitMqConfiguration__Port=5672
+      - RabbitMqConfiguration__UserName=guest
+      - RabbitMqConfiguration__Password=guest
+      - RabbitMqConfiguration__QueueName=media-processing
+    ports:
+      - "5002:5002"
+    depends_on:
+      sqlserver:
+        condition: service_started
+      elasticsearch:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+      minio:
+        condition: service_started
+    networks:
+      - backend
+
+  auth:
+    build:
+      context: ./Auth
+      dockerfile: Dockerfile
+    container_name: auth
+    environment:
+      - NODE_ENV=production
+      - PORT=5001
+      - MONGODB_URI=mongodb://mongodb:27017/auth
+      - JWT_SECRET=supersecretkey123
+      - RABBITMQ_URL=amqp://rabbitmq:5672
+    ports:
+      - "5001:5001"
+    depends_on:
+      mongodb:
+        condition: service_started
+      rabbitmq:
+        condition: service_started
+    networks:
+      - backend
+
+  iot:
+    build:
+      context: ./Iot
+    container_name: iot
+    environment:
+      - NODE_ENV=production
+      - PORT=5003
+      - MONGODB_URI=mongodb://mongodb:27017/iot-platform
+      - RABBITMQ_URL=amqp://rabbitmq:5672
+      - MQTT_BROKER_URL=tcp://mosquitto:1883
+      - INFLUXDB_HOST=influxdb
+      - INFLUXDB_PORT=8086
+      - INFLUXDB_DATABASE=iot_telemetry
+      - INFLUXDB_USERNAME=admin
+      - INFLUXDB_PASSWORD=adminpassword
+    ports:
+      - "5003:5003"
+    depends_on:
+      mongodb:
+        condition: service_started
+      rabbitmq:
+        condition: service_started
+      mosquitto:
+        condition: service_started
+      influxdb:
+        condition: service_started
+    networks:
+      - backend
+
+  # frontend-cms:
+  #   build:
+  #     context: ./FE/cms
+  #   container_name: frontend-cms
+  #   environment:
+  #     - NODE_ENV=development
+  #     - VITE_API_BASE=http://localhost:5000
+  #   ports:
+  #     - "5173:5173"
+  #   volumes:
+  #     - ./FE/cms:/app
+  #     - /app/node_modules
+  #   networks:
+  #     - backend
+
+  mongodb:
+    image: mongo:7
+    container_name: mongodb
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    networks:
+      - backend
+
+  influxdb:
+    image: influxdb:1.8
+    container_name: influxdb
+    ports:
+      - "8086:8086"
+    environment:
+      - INFLUXDB_DB=iot_telemetry
+      - INFLUXDB_ADMIN_USER=admin
+      - INFLUXDB_ADMIN_PASSWORD=adminpassword
+      - INFLUXDB_HTTP_AUTH_ENABLED=true
+    volumes:
+      - influxdb_data:/var/lib/influxdb
+    networks:
+      - backend
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    networks:
+      - backend
+
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: sqlserver
+    environment:
+      - ACCEPT_EULA=Y
+      - SA_PASSWORD=YourStrong!Passw0rd
+    ports:
+      - "1433:1433"
+    volumes:
+      - mssql_data:/var/opt/mssql
+    networks:
+      - backend
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:7.10.1
+    container_name: elasticsearch
+    environment:
+      - discovery.type=single-node
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m
+    ports:
+      - "9200:9200"
+      - "9300:9300"
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9200 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - backend
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:7.10.1
+    container_name: kibana
+    ports:
+      - "5601:5601"
+    environment:
+      - ELASTICSEARCH_URL=http://elasticsearch:9200
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - backend
+
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    environment:
+      - MINIO_ROOT_USER=minioadmin
+      - MINIO_ROOT_PASSWORD=minioadmin
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - miniodata:/data
+    networks:
+      - backend
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      - RABBITMQ_DEFAULT_USER=guest
+      - RABBITMQ_DEFAULT_PASS=guest
+    volumes:
+      - rabbitmqdata:/var/lib/rabbitmq
+    networks:
+      - backend
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: mosquitto
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./Iot/mosquitto/config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
+      - mosquitto_log:/mosquitto/log
+    networks:
+      - backend
+
+volumes:
+  esdata:
+  redisdata:
+  rabbitmqdata:
+  miniodata:
+  mongo_data:
+  mssql_data:
+  mosquitto_data:
+  mosquitto_log:
+  influxdb_data:
+
+networks:
+  backend:
+    driver: bridge
